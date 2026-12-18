@@ -4,6 +4,8 @@ A small real-time dashboard written in Rust with [egui](https://github.com/emilk
 A background thread simulates sensor readings from a wind turbine and the
 window charts them live.
 
+![Turbine monitor simulation](assets/Sim.png)
+
 ## Run
 
     cargo run             # first build takes a few minutes
@@ -11,7 +13,7 @@ window charts them live.
     cargo run --release   # smoother at high sample rates
     cargo test
 
-## Build a Mac app
+## Building  Mac app
 
     bash scripts/bundle-macos.sh             # builds target/release/bundle/Turbine Monitor.app
     bash scripts/bundle-macos.sh --install   # also copies it into /Applications
@@ -94,5 +96,4 @@ any sample rate.
 - Several turbines with a selector, or a farm overview
 - Replace the simulator with a real source: serial port, MQTT, or a socket
 - Fault injection buttons (bearing wear, overheating)
-# wind-turbine-monitor
-# wind-turbine-monitor
+
