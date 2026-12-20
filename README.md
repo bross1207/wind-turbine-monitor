@@ -6,6 +6,26 @@ window charts them live.
 
 ![Turbine monitor simulation](assets/Sim.png)
 
+## Download
+
+**[Download for macOS](https://github.com/bross1207/wind-turbine-monitor/releases/latest)**
+(Apple silicon, macOS 11 or newer)
+
+1. Get `Turbine-Monitor-<version>.dmg` from the
+   [latest release](https://github.com/bross1207/wind-turbine-monitor/releases/latest).
+2. Open it and drag Turbine Monitor into Applications.
+3. Start it from Launchpad or Spotlight.
+
+The app is signed with a Developer ID and notarized by Apple, so it opens
+with the usual "downloaded from the internet" prompt and nothing more. It
+needs no account or setup: the sensor data is simulated. Local weather, if
+you turn it on, is looked up online for the ZIP code you enter.
+
+The version is shown in the top right corner of the window; clicking it
+opens the releases page. There is no download for Intel Macs, Windows or
+Linux: on those, build it from source as below (needs
+[Rust](https://rustup.rs)).
+
 ## Run
 
     cargo run             # first build takes a few minutes
@@ -17,11 +37,17 @@ window charts them live.
 
     bash scripts/bundle-macos.sh             # builds target/release/bundle/Turbine Monitor.app
     bash scripts/bundle-macos.sh --install   # also copies it into /Applications
+    bash scripts/bundle-macos.sh --release   # also signs, notarizes and packs it as Turbine-Monitor-<version>.dmg
 
 The result is a normal macOS app with its own icon: open it from Launchpad
 or Spotlight, keep it in the Dock, or drag it to the Desktop. Run the script
 again after changing the code to rebuild it. The icon lives in `assets/`
 (`icon.png` is the 1024-pixel master, `icon.icns` is what macOS uses).
+
+`--release` is for publishing: it produces a disk image anyone can download
+and open without a Gatekeeper warning. It needs an Apple Developer ID
+certificate and the signing script in `~/dev/app_signing` (its README has
+the one-time setup). The version in the file name comes from `Cargo.toml`.
 
 
 ## Controls

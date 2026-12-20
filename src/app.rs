@@ -16,6 +16,10 @@ use crate::sim::{self, Conditions, Controls, Sample, State};
 use crate::turbine_view::{self, TurbineView};
 use crate::weather::{self, LocalWeather};
 
+/// The version in Cargo.toml, shown in the top right corner.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Where that version label links to.
+const RELEASES_URL: &str = "https://github.com/bross1207/wind-turbine-monitor/releases";
 /// Keep at most this much history, however the window slider is set.
 const MAX_HISTORY_SECS: f64 = 600.0;
 const MAX_SAMPLES: usize = 150_000;
@@ -547,5 +551,19 @@ impl eframe::App for TurbineApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| self.charts(ui));
+
+        // The version, in the top right corner, on the line of the first
+        // chart's title. Clicking it opens the releases page.
+        egui::Area::new(egui::Id::unique("version"))
+            .anchor(egui::Align2::RIGHT_TOP, [-10.0, 6.0])
+            .show(ui.ctx(), |ui| {
+                ui.add(egui::Hyperlink::from_label_and_url(
+                    RichText::new(format!("v{VERSION}")).weak(),
+                    RELEASES_URL,
+                ))
+                .on_hover_text(format!(
+                    "Turbine Monitor {VERSION}. Click to see all releases on GitHub."
+                ));
+            });
     }
 }
