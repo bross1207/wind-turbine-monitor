@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{HLine, Line, Plot, PlotPoints};
 
+use crate::mqtt::{self, Link, Publisher};
 use crate::sim::{self, Conditions, Controls, Sample, State};
 use crate::turbine_view::{self, TurbineView};
 use crate::weather::{self, LocalWeather};
@@ -29,6 +30,19 @@ const MAX_SAMPLES: usize = 150_000;
 const WEATHER_REFRESH: Duration = Duration::from_secs(600);
 
 const ALARM_COLOR: Color32 = Color32::from_rgb(230, 70, 60);
+const OK_COLOR: Color32 = Color32::from_rgb(120, 200, 120);
+const WAIT_COLOR: Color32 = Color32::from_rgb(230, 170, 60);
+
+/// What to start with, from the command line and the environment.
+#[derive(Debug, Default, PartialEq)]
+pub struct Startup {
+    /// Start in local-weather mode for this ZIP.
+    pub zip: Option<String>,
+    /// What the MQTT boxes start with.
+    pub mqtt: mqtt::Settings,
+    /// Start publishing straight away.
+    pub mqtt_on: bool,
+}
 
 /// Everything needed to draw one chart.
 struct Channel {
@@ -110,6 +124,14 @@ pub struct TurbineApp {
     weather_rx: Receiver<Result<LocalWeather, String>>,
     ctx: egui::Context,
     turbine: TurbineView,
+
+    // Publishing readings to an MQTT broker.
+    publisher: Arc<Publisher>,
+    mqtt: mqtt::Settings,
+    mqtt_on: bool,
+    /// Why publishing could not be turned on (a broker or topic that can
+    /// never work). A broker that is merely down shows in the status.
+    mqtt_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,18 +141,25 @@ enum Source {
 }
 
 impl TurbineApp {
-    /// `startup_zip`: if given, start in local-weather mode for that ZIP.
-    pub fn new(cc: &eframe::CreationContext<'_>, startup_zip: Option<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         let interval_ms = 100.0;
         let manual = Conditions::default();
         let controls = Arc::new(Controls::new(interval_ms, manual));
         let (tx, rx) = mpsc::channel();
         let (weather_tx, weather_rx) = mpsc::channel();
 
-        // The generator thread wakes the UI after every sample. Without
-        // this, egui would only repaint on mouse or keyboard input.
+        // After every sample the generator thread offers it to MQTT (which
+        // ignores it unless publishing is on) and wakes the UI. Without the
+        // wake-up, egui would only repaint on mouse or keyboard input.
+        // Publishing from that thread, not from the UI, keeps messages
+        // going out while the window is hidden and not being redrawn.
+        let publisher = Arc::new(Publisher::default());
         let ctx = cc.egui_ctx.clone();
-        sim::spawn_generator(controls.clone(), tx, move || ctx.request_repaint());
+        let offer_to = publisher.clone();
+        sim::spawn_generator(controls.clone(), tx, move |sample| {
+            offer_to.offer(sample);
+            ctx.request_repaint();
+        });
 
         let mut app = TurbineApp {
             controls,
@@ -149,13 +178,145 @@ impl TurbineApp {
             weather_rx,
             ctx: cc.egui_ctx.clone(),
             turbine: TurbineView::default(),
+            publisher,
+            mqtt: startup.mqtt,
+            mqtt_on: false,
+            mqtt_error: None,
         };
-        if let Some(zip) = startup_zip {
+        if let Some(zip) = startup.zip {
             app.zip = zip;
             app.source = Source::LocalWeather;
             app.start_weather_fetch();
         }
+        if startup.mqtt_on {
+            app.set_publishing(true);
+        }
         app
+    }
+
+    /// Turns MQTT publishing on or off with the settings in the boxes.
+    fn set_publishing(&mut self, on: bool) {
+        self.mqtt_error = None;
+        if !on {
+            self.publisher.stop();
+            self.mqtt_on = false;
+            return;
+        }
+        let ctx = self.ctx.clone();
+        match self.publisher.start(&self.mqtt, move || ctx.request_repaint()) {
+            Ok(()) => self.mqtt_on = true,
+            Err(message) => {
+                self.mqtt_on = false;
+                self.mqtt_error = Some(message);
+            }
+        }
+    }
+
+    /// The MQTT settings, folded away until wanted so the panel stays
+    /// short. The heading says whether publishing is on, so it can be
+    /// folded again while it runs.
+    fn mqtt_section(&mut self, ui: &mut egui::Ui) {
+        let (state, color) = match (self.mqtt_on, self.publisher.status().link) {
+            (false, _) => ("off", ui.visuals().weak_text_color()),
+            (true, Link::Connected) => ("on", OK_COLOR),
+            (true, Link::Retrying(_)) => ("not connected", ALARM_COLOR),
+            (true, _) => ("connecting", WAIT_COLOR),
+        };
+        let mut heading = egui::text::LayoutJob::default();
+        RichText::new("Publish to MQTT").strong().append_to(
+            &mut heading,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+        RichText::new(format!("  {state}")).color(color).append_to(
+            &mut heading,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+        egui::CollapsingHeader::new(heading)
+            .id_salt("mqtt_section")
+            .default_open(self.mqtt_on)
+            .show(ui, |ui| self.mqtt_settings(ui));
+    }
+
+    fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.mqtt_on;
+        if ui
+            .checkbox(&mut on, "Publish readings")
+            .on_hover_text("Send each reading to an MQTT broker as a JSON message.")
+            .changed()
+        {
+            self.set_publishing(on);
+        }
+
+        // The settings belong to a connection, so they are fixed while it
+        // is up: untick, change, tick again.
+        let mut submitted = false;
+        ui.add_enabled_ui(!self.mqtt_on, |ui| {
+            egui::Grid::new("mqtt")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Broker");
+                    let broker = ui.add(
+                        egui::TextEdit::singleline(&mut self.mqtt.broker)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(mqtt::DEFAULT_BROKER),
+                    );
+                    ui.end_row();
+                    ui.label("Topic");
+                    let topic = ui.add(
+                        egui::TextEdit::singleline(&mut self.mqtt.topic)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(mqtt::DEFAULT_TOPIC),
+                    );
+                    ui.end_row();
+                    ui.label("At most every");
+                    ui.add(
+                        egui::DragValue::new(&mut self.mqtt.min_interval_ms)
+                            .range(0..=3_600_000)
+                            .speed(10)
+                            .suffix(" ms"),
+                    )
+                    .on_hover_text(
+                        "The shortest time between two messages. 0 sends every reading, \
+                         which at a 5 ms interval is 200 messages a second.",
+                    );
+                    ui.end_row();
+
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    submitted = enter && (broker.lost_focus() || topic.lost_focus());
+                });
+        });
+        if submitted {
+            self.set_publishing(true);
+        }
+
+        if let Some(error) = &self.mqtt_error {
+            ui.label(RichText::new(error).color(ALARM_COLOR));
+        }
+        if self.mqtt_on {
+            let status = self.publisher.status();
+            let (color, text) = match &status.link {
+                Link::Connected => (OK_COLOR, "Connected".to_string()),
+                Link::Connecting => (WAIT_COLOR, "Connecting…".to_string()),
+                Link::Retrying(why) => (ALARM_COLOR, format!("{why} Trying again.")),
+                Link::Off => (ui.visuals().weak_text_color(), "Off".to_string()),
+            };
+            ui.label(RichText::new(text).color(color));
+            let mut counts = format!("{} sent", status.sent);
+            if status.skipped > 0 {
+                counts += &format!(" · {} skipped while not connected", status.skipped);
+            }
+            ui.label(RichText::new(counts).weak());
+            if !self.controls.is_running() {
+                ui.label(RichText::new("Paused: no readings to send.").weak());
+            }
+        } else if self.mqtt_error.is_none() {
+            ui.label(RichText::new("No sign-in or encryption: for a broker on your own machine or network.").weak().small());
+        }
     }
 
     /// Looks up weather for the ZIP in the text box on a background thread,
@@ -325,6 +486,9 @@ impl TurbineApp {
         if ui.button("Clear history").clicked() {
             self.history.clear();
         }
+
+        ui.add_space(10.0);
+        self.mqtt_section(ui);
 
         ui.separator();
 
