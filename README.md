@@ -30,6 +30,7 @@ Linux: on those, build it from source as below (needs
 
     cargo run             # first build takes a few minutes
     cargo run -- 29650    # start with live weather for a US ZIP code
+    cargo run -- --mqtt localhost:1883    # start publishing readings to an MQTT broker
     cargo run --release   # smoother at high sample rates
     cargo test
 
@@ -61,6 +62,7 @@ the one-time setup). The version in the file name comes from `Cargo.toml`.
 - **Conditions: Local weather**: enter a US ZIP code and the simulation uses
   that location's live conditions (see below).
 - **Time window**: how many seconds of history the charts show (up to 10 minutes).
+- **Publish to MQTT**: sends the readings to an MQTT broker (see below).
 
 ## Animated turbine
 
@@ -93,6 +95,77 @@ only the conditions are real.
 Data comes from [Open-Meteo](https://open-meteo.com/), which needs no API key
 and is free for non-commercial use.
 
+## Publishing to MQTT
+
+Open **Publish to MQTT** in the left panel, enter the broker as `host:port`,
+and tick **Publish readings**. Each reading goes out as one JSON message.
+The heading shows `on`, `connecting` or `not connected`, so the section can
+be folded away while it runs.
+
+To try it with a broker on your own Mac:
+
+    brew install mosquitto
+    brew services start mosquitto            # listens on localhost:1883
+    mosquitto_sub -t 'windfarm/#' -v         # in another terminal: prints what arrives
+
+| Setting | Default | |
+|---|---|---|
+| Broker | `localhost:1883` | `host`, `host:port` or `mqtt://host:port`. Port 1883 if left out. |
+| Topic | `windfarm/WT-01/telemetry` | Where readings are published. |
+| At most every | 1000 ms | Shortest time between two messages. 0 sends every reading. |
+
+The settings are fixed while publishing is on: untick, change, tick again.
+The same settings can be given at startup, on the command line or in the
+environment (the command line wins); giving a broker turns publishing on:
+
+    turbine-monitor --mqtt pi.local:1883 --mqtt-topic farm/a/telemetry --mqtt-interval 500
+    TURBINE_MQTT=localhost:1883 turbine-monitor
+
+A message:
+
+```json
+{
+  "turbine_id": "WT-01",
+  "ts": "2026-12-21T13:19:30.513Z",
+  "ts_ms": 1797859170513,
+  "seq": 2,
+  "wind_speed_m_s": 9.65,
+  "rotor_speed_rpm": 12.06,
+  "power_kw": 1251.6,
+  "generator_temp_c": 39.94,
+  "vibration_mm_s": 1.802,
+  "state": "generating",
+  "alarms": [],
+  "simulated": true
+}
+```
+
+- `ts` and `ts_ms` are when the message was made, in UTC. `seq` goes up by
+  one per message, so a consumer can tell that some are missing.
+- `state` is `idle`, `generating`, `rated` or `storm_shutdown`. `alarms`
+  lists `generator_temp` and `vibration` while they are over their limits.
+- A second topic next to the first, `windfarm/WT-01/status`, holds `online`
+  or `offline` as a retained message, so a new subscriber learns the state
+  at once. The broker sets it to `offline` by itself if the app goes away
+  without disconnecting (MQTT's last will).
+
+How it behaves:
+
+- Readings are sent "at most once" (QoS 0) and are never queued. While the
+  broker is unreachable they are skipped and counted; the next reading is
+  worth more than a late one.
+- A broker that is down is retried, after 1, 2, 4, 8 and then every 10
+  seconds. The panel says why it could not connect.
+- Publishing runs on the simulator's thread, not the window's, so it keeps
+  going while the window is hidden. Pausing the simulation pauses the
+  messages; the connection stays up.
+
+This is plain MQTT with no encryption and no sign-in, which suits a broker
+on your own machine or network. Don't point it at a broker across the
+internet. Hosted brokers such as AWS IoT Core need TLS and credentials,
+which this does not do yet; `connect_options` in `src/mqtt.rs` is where
+they would be added.
+
 ## Signals
 
 | Signal | How it is simulated |
@@ -110,16 +183,18 @@ any sample rate.
 
 | File | What it does |
 |---|---|
-| `src/main.rs` | Opens the window. |
+| `src/main.rs` | Reads the command line and opens the window. |
 | `src/app.rs` | The egui UI: control panel, conditions source, readings, five linked charts. |
 | `src/turbine_view.rs` | The animated turbine drawing, with unit tests. |
 | `src/sim.rs` | Turbine model, shared controls, generator thread, unit tests. |
 | `src/weather.rs` | ZIP lookup and current weather from Open-Meteo, with unit tests. |
+| `src/mqtt.rs` | Publishing readings to an MQTT broker: connection thread, message format, unit tests against a tiny built-in broker. |
 
 ## Ideas to extend
 
 - Record samples to CSV (and open them in csv-viewer)
 - Several turbines with a selector, or a farm overview
 - Replace the simulator with a real source: serial port, MQTT, or a socket
+- MQTT over TLS with a client certificate, to publish to AWS IoT Core and on into IoT SiteWise
 - Fault injection buttons (bearing wear, overheating)
 

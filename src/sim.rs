@@ -122,13 +122,14 @@ impl Controls {
     }
 }
 
-/// Starts the generator thread. `on_sample` runs after each sample is sent;
-/// the app uses it to ask egui for a repaint. The thread ends by itself when
-/// the receiving side of `tx` is dropped.
+/// Starts the generator thread. `on_sample` runs after each sample is sent,
+/// on this thread; the app uses it to ask egui for a repaint and to pass the
+/// reading on to MQTT, so it must return quickly. The thread ends by itself
+/// when the receiving side of `tx` is dropped.
 pub fn spawn_generator(
     controls: Arc<Controls>,
     tx: Sender<Sample>,
-    on_sample: impl Fn() + Send + 'static,
+    on_sample: impl Fn(&Sample) + Send + 'static,
 ) {
     thread::spawn(move || {
         let mut turbine = Turbine::new(fastrand::Rng::new());
@@ -159,7 +160,7 @@ pub fn spawn_generator(
             if tx.send(sample).is_err() {
                 break; // UI is gone
             }
-            on_sample();
+            on_sample(&sample);
         }
     });
 }
@@ -419,7 +420,7 @@ mod tests {
     fn generator_follows_interval_changes_and_pause() {
         let controls = Arc::new(Controls::new(MAX_INTERVAL_MS, Conditions::default()));
         let (tx, rx) = std::sync::mpsc::channel();
-        spawn_generator(controls.clone(), tx, || {});
+        spawn_generator(controls.clone(), tx, |_| {});
 
         // At a 5 s interval nothing should arrive yet.
         thread::sleep(Duration::from_millis(150));
